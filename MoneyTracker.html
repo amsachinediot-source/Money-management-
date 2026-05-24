@@ -1,0 +1,851 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"/>
+<meta name="theme-color" content="#0a0a0f"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"/>
+<meta name="apple-mobile-web-app-title" content="Rupee"/>
+<title>Rupee — Money Tracker</title>
+<link rel="manifest" id="mf"/>
+<script>
+const md={name:"Rupee Tracker",short_name:"Rupee",start_url:"./MoneyTracker.html",display:"standalone",background_color:"#0a0a0f",theme_color:"#0a0a0f",orientation:"portrait",icons:[{src:"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='40' fill='%23ff3c5f'/%3E%3Ctext y='128' x='96' font-size='100' text-anchor='middle' fill='white' font-family='serif' font-weight='bold'%3E%E2%82%B9%3C/text%3E%3C/svg%3E",sizes:"192x192",type:"image/svg+xml"}]};
+document.getElementById('mf').setAttribute('href',URL.createObjectURL(new Blob([JSON.stringify(md)],{type:'application/json'})));
+</script>
+</head>
+<body style="margin:0;padding:0;background:#0a0a0f;">
+<div id="root"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<script type="text/babel">
+const {useState,useEffect,useCallback,useRef,useMemo} = React;
+const SK = "rupee-v2";
+
+const fmt = n => "₹" + Math.abs(Number(n)).toLocaleString("en-IN",{minimumFractionDigits:0,maximumFractionDigits:2});
+const fmtShort = n => { const v=Math.abs(Number(n)); return v>=100000?"₹"+(v/100000).toFixed(1)+"L":v>=1000?"₹"+(v/1000).toFixed(1)+"K":"₹"+v.toLocaleString("en-IN"); };
+const getTodayKey = () => new Date().toISOString().split("T")[0];
+const getMonthKey = (d=new Date()) => d.toISOString().slice(0,7);
+const parseDate = s => new Date(s+"T00:00:00");
+const monthName = s => new Date(s+"-01").toLocaleString("en-IN",{month:"long",year:"numeric"});
+const shortDay = s => parseDate(s).toLocaleString("en-IN",{weekday:"short"});
+const allDaysInMonth = ym => {
+  const [y,m]=ym.split("-").map(Number),last=new Date(y,m,0).getDate(),days=[];
+  for(let i=1;i<=last;i++) days.push(`${ym}-${String(i).padStart(2,"0")}`);
+  return days;
+};
+const isSameWeek = d => {
+  const dt=parseDate(d),now=new Date();
+  const s=new Date(now);s.setDate(now.getDate()-now.getDay());s.setHours(0,0,0,0);
+  const e=new Date(s);e.setDate(s.getDate()+6);e.setHours(23,59,59,999);
+  return dt>=s&&dt<=e;
+};
+const getDayGreeting = () => { const h=new Date().getHours(); return h<12?"Good Morning ☀️":h<17?"Good Afternoon ⚡":h<21?"Good Evening 🌆":"Good Night 🌙"; };
+const getSpendMood = pct => {
+  if(pct===0) return {emoji:"😎",label:"Clean slate",color:"#10b981"};
+  if(pct<30) return {emoji:"🤑",label:"Light spender",color:"#10b981"};
+  if(pct<60) return {emoji:"😊",label:"On track",color:"#f59e0b"};
+  if(pct<85) return {emoji:"😬",label:"Getting heavy",color:"#f97316"};
+  if(pct<100) return {emoji:"😰",label:"Almost full",color:"#ef4444"};
+  return {emoji:"🔥",label:"Over budget",color:"#ef4444"};
+};
+
+const CAT_COLORS=["#ff3c5f","#ff9500","#30d158","#64d2ff","#bf5af2","#ff375f","#ffd60a","#0a84ff","#ef4444","#34c759","#5ac8fa","#af52de","#ff6961","#ff9f0a","#32ade6"];
+const EMOJIS=["🍳","🥗","🍱","🥤","🏠","🛒","⚡","🔧","💪","👕","🚗","⛽","🎬","📚","🛍️","💊","💉","💼","✈️","🎁","☕","🎮","📱","💡","🏥","🎵","🚌","🚂","🏋️","🧴","🌿","💰","🎯","🧾","💳","🔑","🎪","🏖️","🛺","📦"];
+const PAYMENT_METHODS=[
+  {id:"upi",label:"UPI",icon:"📲",color:"#64d2ff",grad:"linear-gradient(135deg,#0a84ff,#64d2ff)"},
+  {id:"cash",label:"Cash",icon:"💵",color:"#30d158",grad:"linear-gradient(135deg,#34c759,#30d158)"},
+  {id:"card",label:"Card",icon:"💳",color:"#bf5af2",grad:"linear-gradient(135deg,#af52de,#bf5af2)"},
+];
+
+const DEFAULT_CATEGORIES = [
+  { id:"food", name:"Food", icon:"🍳", color:"#ff9500", subs:[
+    {id:"food_breakfast",name:"Breakfast",icon:"🍳"},
+    {id:"food_lunch",name:"Lunch",icon:"🥗"},
+    {id:"food_snacks",name:"Snacks",icon:"☕"},
+    {id:"food_dinner",name:"Dinner",icon:"🍱"},
+  ]},
+  { id:"home", name:"Home", icon:"🏠", color:"#30d158", subs:[
+    {id:"home_household",name:"Household",icon:"🔧"},
+    {id:"home_grocery",name:"Grocery",icon:"🛒"},
+    {id:"home_interest",name:"Interest Bill",icon:"🧾"},
+    {id:"home_electric",name:"Electric Bill",icon:"⚡"},
+    {id:"home_services",name:"Services",icon:"🛠️"},
+    {id:"home_rent",name:"Rent",icon:"🔑"},
+  ]},
+  { id:"dev", name:"Development", icon:"💪", color:"#bf5af2", subs:[
+    {id:"dev_gym",name:"Gym Fee",icon:"🏋️"},
+    {id:"dev_services",name:"Services",icon:"🛠️"},
+    {id:"dev_iron",name:"Iron",icon:"👔"},
+    {id:"dev_drywash",name:"Dry Washing",icon:"🧴"},
+    {id:"dev_sub",name:"Subscription",icon:"📱"},
+  ]},
+  { id:"transport", name:"Transport", icon:"🚗", color:"#64d2ff", subs:[
+    {id:"tr_petrol",name:"Petrol",icon:"⛽"},
+    {id:"tr_cabs",name:"Cabs",icon:"🚗"},
+    {id:"tr_buses",name:"Buses",icon:"🚌"},
+    {id:"tr_trains",name:"Trains",icon:"🚂"},
+  ]},
+  { id:"entertainment", name:"Entertainment", icon:"🎬", color:"#ffd60a", subs:[
+    {id:"ent_trekking",name:"Trekking",icon:"🏖️"},
+    {id:"ent_movies",name:"Movies & Plays",icon:"🎬"},
+    {id:"ent_books",name:"Books",icon:"📚"},
+    {id:"ent_sub",name:"Subscription",icon:"🎵"},
+  ]},
+  { id:"shopping", name:"Shopping", icon:"🛍️", color:"#ff375f", subs:[
+    {id:"sh_shoes",name:"Shoes & Sandals",icon:"👟"},
+    {id:"sh_online",name:"Online Shopping",icon:"📦"},
+    {id:"sh_clothes",name:"Clothes",icon:"👕"},
+  ]},
+  { id:"health", name:"Healthcare", icon:"💊", color:"#34c759", subs:[
+    {id:"hc_medical",name:"Medical",icon:"🏥"},
+    {id:"hc_tablets",name:"Tablets",icon:"💊"},
+  ]},
+  { id:"others", name:"Others", icon:"💼", color:"#9ca3af", subs:[
+    {id:"oth_business",name:"Business Spends",icon:"💼"},
+  ]},
+];
+
+const DAILY_BUDGET_DEFAULT = 1500;
+
+function loadData(){
+  try{const r=localStorage.getItem(SK);if(r){const p=JSON.parse(r);if(!p.categories||!p.categories[0]?.subs) p.categories=DEFAULT_CATEGORIES;return p;}
+  }catch(e){}
+  return {transactions:[],categories:DEFAULT_CATEGORIES,dailyBudget:DAILY_BUDGET_DEFAULT};
+}
+function saveData(d){try{localStorage.setItem(SK,JSON.stringify(d));}catch(e){}}
+
+// ── RING CHART ──────────────────────────────────────────────────────────────
+function RingChart({data,size=160,center}){
+  const total=data.reduce((a,d)=>a+d.value,0);
+  if(!total) return null;
+  let cum=-Math.PI/2;
+  const cx=size/2,cy=size/2,r=size/2-10,ir=r*0.58;
+  const slices=data.map(d=>{
+    const angle=(d.value/total)*2*Math.PI;
+    const x1=cx+r*Math.cos(cum),y1=cy+r*Math.sin(cum);
+    const x2=cx+r*Math.cos(cum+angle),y2=cy+r*Math.sin(cum+angle);
+    const xi1=cx+ir*Math.cos(cum),yi1=cy+ir*Math.sin(cum);
+    const xi2=cx+ir*Math.cos(cum+angle),yi2=cy+ir*Math.sin(cum+angle);
+    const large=angle>Math.PI?1:0;
+    const path=`M${xi1},${yi1} L${x1},${y1} A${r},${r} 0 ${large},1 ${x2},${y2} L${xi2},${yi2} A${ir},${ir} 0 ${large},0 ${xi1},${yi1} Z`;
+    cum+=angle;
+    return {...d,path};
+  });
+  return(
+    <div style={{position:"relative",display:"inline-flex",alignItems:"center",justifyContent:"center"}}>
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} style={{filter:"drop-shadow(0 4px 20px rgba(0,0,0,0.5))"}}>
+        {slices.map((s,i)=><path key={i} d={s.path} fill={s.color} stroke="#0a0a0f" strokeWidth="2"/>)}
+      </svg>
+      {center&&<div style={{position:"absolute",textAlign:"center",pointerEvents:"none"}}>{center}</div>}
+    </div>
+  );
+}
+
+function BudgetRing({spent,budget,size=90}){
+  const pct=Math.min(100,(spent/budget)*100);
+  const mood=getSpendMood(pct);
+  const r=size/2-7,cx=size/2,cy=size/2,circ=2*Math.PI*r;
+  return(
+    <div style={{position:"relative",display:"inline-flex",alignItems:"center",justifyContent:"center"}}>
+      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+        <circle cx={cx} cy={cy} r={r} fill="none" stroke="#1c1c2e" strokeWidth="7"/>
+        <circle cx={cx} cy={cy} r={r} fill="none" stroke={mood.color} strokeWidth="7"
+          strokeDasharray={`${circ*(pct/100)} ${circ}`} strokeLinecap="round"
+          transform={`rotate(-90 ${cx} ${cy})`}
+          style={{transition:"stroke-dasharray 0.6s ease",filter:`drop-shadow(0 0 5px ${mood.color}80)`}}/>
+      </svg>
+      <div style={{position:"absolute",textAlign:"center"}}>
+        <div style={{fontSize:18}}>{mood.emoji}</div>
+        <div style={{fontSize:10,color:mood.color,fontWeight:700}}>{Math.round(pct)}%</div>
+      </div>
+    </div>
+  );
+}
+
+function SparkBars({transactions}){
+  const days=[];
+  for(let i=6;i>=0;i--){
+    const d=new Date();d.setDate(d.getDate()-i);
+    const key=d.toISOString().split("T")[0];
+    days.push({key,total:transactions.filter(t=>t.date===key).reduce((a,t)=>a+t.amount,0),label:d.toLocaleString("en-IN",{weekday:"short"}).slice(0,2),isToday:i===0});
+  }
+  const max=Math.max(...days.map(d=>d.total),1);
+  return(
+    <div style={{display:"flex",alignItems:"flex-end",gap:5,height:52}}>
+      {days.map(d=>(
+        <div key={d.key} style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",gap:3}}>
+          <div style={{width:"100%",borderRadius:4,background:d.isToday?"linear-gradient(180deg,#ff3c5f,#ff6b35)":d.total>0?"#ff3c5f40":"#1c1c2e",height:d.total>0?Math.max(8,(d.total/max)*36):4,boxShadow:d.isToday?"0 0 8px #ff3c5f80":"none",transition:"height 0.4s ease"}}/>
+          <span style={{fontSize:9,color:d.isToday?"#ff3c5f":"#4b5563",fontWeight:d.isToday?700:400}}>{d.label}</span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+// ── CATEGORY MANAGER ────────────────────────────────────────────────────────
+function CatManager({categories,onClose,onSave}){
+  const [cats,setCats]=useState(JSON.parse(JSON.stringify(categories)));
+  const [expandedId,setExpandedId]=useState(null);
+  const [editMain,setEditMain]=useState(null); // {id,name,icon}
+  const [editSub,setEditSub]=useState(null);   // {catId,subId,name,icon}
+  const [addingMain,setAddingMain]=useState(false);
+  const [addingSub,setAddingSub]=useState(null); // catId
+  const [newMainName,setNewMainName]=useState("");
+  const [newMainIcon,setNewMainIcon]=useState("📦");
+  const [newSubName,setNewSubName]=useState("");
+  const [newSubIcon,setNewSubIcon]=useState("📦");
+
+  const IconRow=({selected,onSelect})=>(
+    <div style={{display:"flex",flexWrap:"wrap",gap:5,marginBottom:8,maxHeight:90,overflowY:"auto"}}>
+      {EMOJIS.map(e=><span key={e} onClick={()=>onSelect(e)} style={{fontSize:20,padding:3,borderRadius:6,background:selected===e?"#ff3c5f30":"transparent",border:`1px solid ${selected===e?"#ff3c5f":"transparent"}`,cursor:"pointer"}}>{e}</span>)}
+    </div>
+  );
+
+  const addMain=()=>{
+    if(!newMainName.trim()) return;
+    const id="main_"+Date.now();
+    const color=CAT_COLORS[cats.length%CAT_COLORS.length];
+    setCats([...cats,{id,name:newMainName.trim(),icon:newMainIcon,color,subs:[]}]);
+    setNewMainName("");setNewMainIcon("📦");setAddingMain(false);
+  };
+  const deleteMain=id=>setCats(cats.filter(c=>c.id!==id));
+  const saveMainEdit=()=>{
+    setCats(cats.map(c=>c.id===editMain.id?{...c,name:editMain.name,icon:editMain.icon}:c));
+    setEditMain(null);
+  };
+  const addSub=(catId)=>{
+    if(!newSubName.trim()) return;
+    setCats(cats.map(c=>c.id===catId?{...c,subs:[...c.subs,{id:"sub_"+Date.now(),name:newSubName.trim(),icon:newSubIcon}]}:c));
+    setNewSubName("");setNewSubIcon("📦");setAddingSub(null);
+  };
+  const deleteSub=(catId,subId)=>setCats(cats.map(c=>c.id===catId?{...c,subs:c.subs.filter(s=>s.id!==subId)}:c));
+  const saveSubEdit=()=>{
+    setCats(cats.map(c=>c.id===editSub.catId?{...c,subs:c.subs.map(s=>s.id===editSub.subId?{...s,name:editSub.name,icon:editSub.icon}:s)}:c));
+    setEditSub(null);
+  };
+
+  return(
+    <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.88)",zIndex:100,display:"flex",alignItems:"flex-end",backdropFilter:"blur(4px)"}} onClick={onClose}>
+      <div onClick={e=>e.stopPropagation()} style={{width:"100%",maxWidth:480,margin:"0 auto",background:"#13131f",borderRadius:"24px 24px 0 0",padding:"16px 16px calc(env(safe-area-inset-bottom,0px)+16px)",border:"1px solid #ffffff10",borderBottom:"none",maxHeight:"90vh",overflowY:"auto"}}>
+        <div style={{width:36,height:4,background:"#ffffff20",borderRadius:2,margin:"0 auto 14px"}}/>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16}}>
+          <span style={{fontWeight:800,fontSize:18,color:"#f1f5f9"}}>Categories</span>
+          <button onClick={()=>{setAddingMain(!addingMain);setExpandedId(null);}} style={{fontSize:12,color:"#ff3c5f",background:"#ff3c5f15",border:"1px solid #ff3c5f30",borderRadius:10,padding:"6px 12px",fontWeight:700}}>+ Main Cat</button>
+        </div>
+
+        {/* Add main category */}
+        {addingMain&&(
+          <div style={{background:"#1c1c2e",border:"1px solid #ff3c5f30",borderRadius:14,padding:14,marginBottom:14}}>
+            <div style={{fontSize:11,color:"#6b7280",marginBottom:8}}>New Main Category</div>
+            <IconRow selected={newMainIcon} onSelect={setNewMainIcon}/>
+            <div style={{display:"flex",gap:8}}>
+              <input value={newMainName} onChange={e=>setNewMainName(e.target.value)} placeholder="Category name..."
+                style={{flex:1,background:"#0a0a0f",border:"1px solid #ffffff15",borderRadius:10,padding:"10px 12px",color:"#f1f5f9",fontSize:13}}/>
+              <button onClick={addMain} style={{padding:"10px 14px",borderRadius:10,border:"none",background:"linear-gradient(135deg,#ff3c5f,#ff6b35)",color:"#fff",fontSize:13,fontWeight:700}}>Add</button>
+            </div>
+          </div>
+        )}
+
+        {/* Main categories */}
+        {cats.map(cat=>(
+          <div key={cat.id} style={{marginBottom:10}}>
+            {/* Main cat row */}
+            {editMain?.id===cat.id?(
+              <div style={{background:"#1c1c2e",border:`1px solid ${cat.color}`,borderRadius:14,padding:14,marginBottom:6}}>
+                <IconRow selected={editMain.icon} onSelect={icon=>setEditMain({...editMain,icon})}/>
+                <div style={{display:"flex",gap:8}}>
+                  <input value={editMain.name} onChange={e=>setEditMain({...editMain,name:e.target.value})}
+                    style={{flex:1,background:"#0a0a0f",border:"1px solid #ffffff15",borderRadius:10,padding:"10px 12px",color:"#f1f5f9",fontSize:13}}/>
+                  <button onClick={saveMainEdit} style={{padding:"10px 12px",borderRadius:10,border:"none",background:"#30d158",color:"#fff",fontSize:13,fontWeight:700}}>✓</button>
+                  <button onClick={()=>setEditMain(null)} style={{padding:"10px 10px",borderRadius:10,border:"1px solid #ffffff15",background:"transparent",color:"#6b7280",fontSize:13}}>✕</button>
+                </div>
+              </div>
+            ):(
+              <div style={{display:"flex",alignItems:"center",gap:10,padding:"12px 14px",background:"#1c1c2e",borderRadius:14,border:`1px solid ${cat.color}20`,cursor:"pointer"}}
+                onClick={()=>setExpandedId(expandedId===cat.id?null:cat.id)}>
+                <div style={{width:36,height:36,borderRadius:12,background:cat.color+"25",display:"flex",alignItems:"center",justifyContent:"center",fontSize:20,flexShrink:0}}>{cat.icon}</div>
+                <span style={{flex:1,fontSize:14,color:"#f1f5f9",fontWeight:700}}>{cat.name}</span>
+                <span style={{fontSize:11,color:"#4b5563"}}>{cat.subs.length} subs</span>
+                <div style={{display:"flex",gap:6}} onClick={e=>e.stopPropagation()}>
+                  <button onClick={()=>setEditMain({id:cat.id,name:cat.name,icon:cat.icon})} style={{background:"#ffffff10",border:"none",color:"#9ca3af",borderRadius:8,padding:"4px 9px",fontSize:12}}>Edit</button>
+                  <button onClick={()=>deleteMain(cat.id)} style={{background:"#ff3c5f15",border:"1px solid #ff3c5f30",color:"#ff3c5f",borderRadius:8,padding:"4px 8px",fontSize:12}}>✕</button>
+                </div>
+                <span style={{fontSize:12,color:"#4b5563",marginLeft:2,transition:"transform 0.2s",display:"inline-block",transform:expandedId===cat.id?"rotate(180deg)":"none"}}>▼</span>
+              </div>
+            )}
+
+            {/* Subcategories */}
+            {expandedId===cat.id&&(
+              <div style={{marginTop:4,paddingLeft:14}}>
+                {cat.subs.map(sub=>(
+                  <div key={sub.id} style={{marginBottom:6}}>
+                    {editSub?.subId===sub.id?(
+                      <div style={{background:"#1c1c2e",border:"1px solid #6366f1",borderRadius:12,padding:12}}>
+                        <IconRow selected={editSub.icon} onSelect={icon=>setEditSub({...editSub,icon})}/>
+                        <div style={{display:"flex",gap:8}}>
+                          <input value={editSub.name} onChange={e=>setEditSub({...editSub,name:e.target.value})}
+                            style={{flex:1,background:"#0a0a0f",border:"1px solid #ffffff15",borderRadius:8,padding:"9px 10px",color:"#f1f5f9",fontSize:13}}/>
+                          <button onClick={saveSubEdit} style={{padding:"9px 10px",borderRadius:8,border:"none",background:"#30d158",color:"#fff",fontSize:13,fontWeight:700}}>✓</button>
+                          <button onClick={()=>setEditSub(null)} style={{padding:"9px 8px",borderRadius:8,border:"1px solid #ffffff15",background:"transparent",color:"#6b7280",fontSize:13}}>✕</button>
+                        </div>
+                      </div>
+                    ):(
+                      <div style={{display:"flex",alignItems:"center",gap:8,padding:"9px 12px",background:"#0f0f23",borderRadius:10,border:"1px solid #ffffff08"}}>
+                        <span style={{fontSize:16}}>{sub.icon}</span>
+                        <span style={{flex:1,fontSize:13,color:"#cbd5e1"}}>{sub.name}</span>
+                        <button onClick={()=>setEditSub({catId:cat.id,subId:sub.id,name:sub.name,icon:sub.icon})} style={{background:"#ffffff08",border:"none",color:"#9ca3af",borderRadius:6,padding:"3px 8px",fontSize:11}}>Edit</button>
+                        <button onClick={()=>deleteSub(cat.id,sub.id)} style={{background:"#ff3c5f10",border:"none",color:"#ff3c5f",borderRadius:6,padding:"3px 7px",fontSize:11}}>✕</button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+
+                {/* Add subcategory */}
+                {addingSub===cat.id?(
+                  <div style={{background:"#1c1c2e",border:"1px solid #6366f130",borderRadius:12,padding:12,marginTop:4}}>
+                    <IconRow selected={newSubIcon} onSelect={setNewSubIcon}/>
+                    <div style={{display:"flex",gap:8}}>
+                      <input value={newSubName} onChange={e=>setNewSubName(e.target.value)} placeholder="Sub-category name..."
+                        style={{flex:1,background:"#0a0a0f",border:"1px solid #ffffff15",borderRadius:8,padding:"9px 10px",color:"#f1f5f9",fontSize:13}}/>
+                      <button onClick={()=>addSub(cat.id)} style={{padding:"9px 12px",borderRadius:8,border:"none",background:"#6366f1",color:"#fff",fontSize:13,fontWeight:700}}>Add</button>
+                      <button onClick={()=>setAddingSub(null)} style={{padding:"9px 8px",borderRadius:8,border:"1px solid #ffffff15",background:"transparent",color:"#6b7280",fontSize:13}}>✕</button>
+                    </div>
+                  </div>
+                ):(
+                  <button onClick={()=>{setAddingSub(cat.id);setNewSubName("");setNewSubIcon("📦");}} style={{width:"100%",padding:"8px",borderRadius:10,border:"1px dashed #ffffff15",background:"transparent",color:"#6b7280",fontSize:12,marginTop:4}}>+ Add Sub-category</button>
+                )}
+              </div>
+            )}
+          </div>
+        ))}
+
+        <button onClick={()=>{onSave(cats);onClose();}} style={{width:"100%",marginTop:16,padding:"14px",borderRadius:14,border:"none",background:"linear-gradient(135deg,#30d158,#34c759)",color:"#fff",fontSize:15,fontWeight:800,boxShadow:"0 4px 16px rgba(48,209,88,0.3)"}}>Save All Changes</button>
+      </div>
+    </div>
+  );
+}
+
+// ── ADD EXPENSE SHEET ────────────────────────────────────────────────────────
+function AddSheet({onAdd,onClose,categories}){
+  const [amount,setAmount]=useState("");
+  const [mainCatId,setMainCatId]=useState(categories[0]?.id||"food");
+  const [subCatId,setSubCatId]=useState(categories[0]?.subs[0]?.id||"");
+  const [note,setNote]=useState("");
+  const [date,setDate]=useState(getTodayKey());
+  const [payMethod,setPayMethod]=useState("upi");
+  const amtRef=useRef(null);
+  useEffect(()=>{setTimeout(()=>amtRef.current?.focus(),200);},[]);
+
+  const mainCat=categories.find(c=>c.id===mainCatId)||categories[0];
+  useEffect(()=>{ if(mainCat?.subs?.length) setSubCatId(mainCat.subs[0].id); },[mainCatId]);
+
+  const handleAdd=()=>{
+    const amt=parseFloat(amount);
+    if(!amt||amt<=0) return;
+    onAdd({id:Date.now(),amount:amt,mainCat:mainCatId,subCat:subCatId,note,date,payMethod,
+      time:new Date().toLocaleTimeString("en-IN",{hour:"2-digit",minute:"2-digit"})});
+  };
+
+  return(
+    <div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.88)",zIndex:100,display:"flex",alignItems:"flex-end",backdropFilter:"blur(4px)"}} onClick={onClose}>
+      <div onClick={e=>e.stopPropagation()} style={{width:"100%",maxWidth:480,margin:"0 auto",background:"#13131f",borderRadius:"24px 24px 0 0",padding:"16px 18px calc(env(safe-area-inset-bottom,0px)+22px)",border:"1px solid #ffffff10",borderBottom:"none",maxHeight:"92vh",overflowY:"auto"}}>
+        <div style={{width:36,height:4,background:"#ffffff20",borderRadius:2,margin:"0 auto 18px"}}/>
+
+        {/* Amount */}
+        <div style={{textAlign:"center",marginBottom:20}}>
+          <div style={{fontSize:11,color:"#6b7280",textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:8}}>Enter Amount</div>
+          <div style={{display:"flex",alignItems:"center",justifyContent:"center",gap:4}}>
+            <span style={{fontSize:32,color:"#ff3c5f",fontWeight:800,fontFamily:"monospace"}}>₹</span>
+            <input ref={amtRef} type="number" inputMode="decimal" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="0"
+              style={{fontSize:42,color:"#fff",fontFamily:"monospace",fontWeight:800,background:"transparent",border:"none",width:180,textAlign:"center",caretColor:"#ff3c5f"}}/>
+          </div>
+          {amount&&parseFloat(amount)>0&&<div style={{fontSize:12,color:"#6b7280",marginTop:2}}>{fmt(parseFloat(amount))}</div>}
+        </div>
+
+        {/* Payment method */}
+        <div style={{display:"flex",gap:8,marginBottom:18}}>
+          {PAYMENT_METHODS.map(p=>(
+            <div key={p.id} onClick={()=>setPayMethod(p.id)} style={{flex:1,padding:"11px 4px",borderRadius:14,cursor:"pointer",textAlign:"center",background:payMethod===p.id?p.grad:"#1c1c2e",border:`1.5px solid ${payMethod===p.id?"transparent":"#ffffff10"}`,boxShadow:payMethod===p.id?`0 4px 16px ${p.color}40`:"none",transition:"all 0.2s",transform:payMethod===p.id?"scale(1.03)":"scale(1)"}}>
+              <div style={{fontSize:20,marginBottom:2}}>{p.icon}</div>
+              <div style={{fontSize:11,color:payMethod===p.id?"#fff":"#6b7280",fontWeight:700}}>{p.label}</div>
+            </div>
+          ))}
+        </div>
+
+        {/* Main category */}
+        <div style={{marginBottom:14}}>
+          <div style={{fontSize:11,color:"#6b7280",textTransform:"uppercase",letterSpacing:"0.08em",marginBottom:8}}>Category</div>
+          <div style={{display:"flex",gap:7,overflowX:"auto",paddingBottom:4}}>
+            {categories.map(c=>(
+              <div key={c.id} onClick={()=>setMainCatId(c.id)} style={{flexShrink:0,padding:"8px 14px",borderRadius:20,cursor:"pointer",background:mainCatId===c.id?c.color+"30":"#1c1c2e",border:`1.5px solid ${mainCatId===c.id?c.color:"#ffffff10"}`,display:"flex",alignItems:"center",gap:6,transition:"all 0.15s",boxShadow:mainCatId===c.id?`0 0 12px ${c.color}30`:"none"}}>
+                <span style={{fontSize:16}}>{c.icon}</span>
+                <span style={{fontSize:12,color:mainCatId===c.id?c.color:"#9ca3af",fontWeight:mainCatId===c.id?700:400,whiteSpace:"nowrap"}}>{c.name}</span>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* Sub category */}
+        {mainCat?.subs?.length>0&&(
+          <div style={{marginBottom:16}}>
+            <div style={{fontSize:11,color:"#6b7280",textTransform:"uppercase",letterSpacing:"0.08em",marginBottom:8}}>Sub-category</div>
+            <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:7}}>
+              {mainCat.subs.map(s=>(
+                <div key={s.id} onClick={()=>setSubCatId(s.id)} style={{padding:"10px 6px",borderRadius:12,cursor:"pointer",textAlign:"center",background:subCatId===s.id?mainCat.color+"30":"#1c1c2e",border:`1.5px solid ${subCatId===s.id?mainCat.color:"#ffffff08"}`,transition:"all 0.2s",boxShadow:subCatId===s.id?`0 4px 12px ${mainCat.color}30`:"none",transform:subCatId===s.id?"scale(1.04)":"scale(1)"}}>
+                  <div style={{fontSize:20,marginBottom:4}}>{s.icon}</div>
+                  <div style={{fontSize:11,color:subCatId===s.id?mainCat.color:"#6b7280",fontWeight:subCatId===s.id?700:400,lineHeight:1.2}}>{s.name}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Date + Note */}
+        <div style={{display:"flex",gap:10,marginBottom:20}}>
+          <div style={{flex:1}}>
+            <div style={{fontSize:10,color:"#6b7280",textTransform:"uppercase",letterSpacing:"0.08em",marginBottom:5}}>Date</div>
+            <input type="date" value={date} onChange={e=>setDate(e.target.value)}
+              style={{width:"100%",background:"#1c1c2e",border:"1px solid #ffffff10",borderRadius:10,padding:"10px 10px",color:"#f1f5f9",fontSize:13,fontFamily:"monospace"}}/>
+          </div>
+          <div style={{flex:1.5}}>
+            <div style={{fontSize:10,color:"#6b7280",textTransform:"uppercase",letterSpacing:"0.08em",marginBottom:5}}>Note</div>
+            <input type="text" value={note} onChange={e=>setNote(e.target.value)} placeholder="What for?"
+              style={{width:"100%",background:"#1c1c2e",border:"1px solid #ffffff10",borderRadius:10,padding:"10px 10px",color:"#f1f5f9",fontSize:13}}/>
+          </div>
+        </div>
+
+        <button onClick={handleAdd} disabled={!amount||parseFloat(amount)<=0} style={{
+          width:"100%",padding:"16px",borderRadius:16,border:"none",
+          background:(!amount||parseFloat(amount)<=0)?"#1c1c2e":"linear-gradient(135deg,#ff3c5f,#ff6b35)",
+          color:(!amount||parseFloat(amount)<=0)?"#4b5563":"#fff",
+          fontSize:16,fontWeight:800,letterSpacing:"0.06em",
+          boxShadow:(!amount||parseFloat(amount)<=0)?"none":"0 8px 24px rgba(255,60,95,0.4)",transition:"all 0.2s",
+        }}>
+          {(!amount||parseFloat(amount)<=0)?"ENTER AMOUNT":"ADD  ₹"+parseFloat(amount||0).toLocaleString("en-IN")}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// ── TX ROW ──────────────────────────────────────────────────────────────────
+function TxRow({tx,categories,onDelete}){
+  const mainCat=categories.find(c=>c.id===tx.mainCat)||categories.find(c=>c.id===tx.category)||{icon:"📦",name:"Other",color:"#6b7280",subs:[]};
+  const subCat=mainCat.subs?.find(s=>s.id===tx.subCat)||null;
+  const pm=PAYMENT_METHODS.find(p=>p.id===tx.payMethod)||PAYMENT_METHODS[0];
+  const [confirm,setConfirm]=useState(false);
+  return(
+    <div style={{display:"flex",alignItems:"center",gap:12,padding:"13px 14px",background:"#13131f",border:"1px solid #ffffff08",borderRadius:14,marginBottom:8,boxShadow:"0 2px 12px rgba(0,0,0,0.3)"}}>
+      <div style={{width:44,height:44,borderRadius:14,background:`linear-gradient(135deg,${mainCat.color}30,${mainCat.color}10)`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:22,flexShrink:0,border:`1px solid ${mainCat.color}30`}}>
+        {subCat?subCat.icon:mainCat.icon}
+      </div>
+      <div style={{flex:1,minWidth:0}}>
+        <div style={{fontSize:14,color:"#f1f5f9",fontWeight:600,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{tx.note||(subCat?subCat.name:mainCat.name)}</div>
+        <div style={{display:"flex",alignItems:"center",gap:5,marginTop:3,flexWrap:"wrap"}}>
+          <span style={{fontSize:10,color:mainCat.color,fontWeight:600}}>{mainCat.name}</span>
+          {subCat&&<><span style={{fontSize:9,color:"#374151"}}>›</span><span style={{fontSize:10,color:"#6b7280"}}>{subCat.name}</span></>}
+          <span style={{width:3,height:3,borderRadius:"50%",background:"#374151",display:"inline-block"}}/>
+          <span style={{fontSize:10,padding:"1px 6px",borderRadius:20,background:pm.color+"20",color:pm.color,fontWeight:700}}>{pm.icon} {pm.label}</span>
+          <span style={{width:3,height:3,borderRadius:"50%",background:"#374151",display:"inline-block"}}/>
+          <span style={{fontSize:10,color:"#4b5563"}}>{tx.time}</span>
+        </div>
+      </div>
+      <div style={{textAlign:"right",flexShrink:0}}>
+        <div style={{fontSize:16,fontFamily:"monospace",color:"#ff3c5f",fontWeight:800}}>-{fmt(tx.amount)}</div>
+        {confirm
+          ?<div style={{display:"flex",gap:5,marginTop:4}}>
+            <span onClick={()=>onDelete(tx.id)} style={{fontSize:11,color:"#ff3c5f",cursor:"pointer",fontWeight:700}}>Delete</span>
+            <span onClick={()=>setConfirm(false)} style={{fontSize:11,color:"#6b7280",cursor:"pointer"}}>No</span>
+          </div>
+          :<span onClick={()=>setConfirm(true)} style={{fontSize:12,color:"#374151",cursor:"pointer",marginTop:3,display:"block"}}>✕</span>
+        }
+      </div>
+    </div>
+  );
+}
+
+// ── MAIN APP ─────────────────────────────────────────────────────────────────
+function App(){
+  const [data,setData]=useState({transactions:[],categories:DEFAULT_CATEGORIES,dailyBudget:DAILY_BUDGET_DEFAULT});
+  const [view,setView]=useState("daily");
+  const [activeTab,setActiveTab]=useState("overview");
+  const [currentMonth,setCurrentMonth]=useState(getMonthKey());
+  const [showAdd,setShowAdd]=useState(false);
+  const [showCats,setShowCats]=useState(false);
+  const [budgetEdit,setBudgetEdit]=useState(false);
+  const [budgetVal,setBudgetVal]=useState("");
+
+  useEffect(()=>{ const d=loadData(); setData(d); setBudgetVal(String(d.dailyBudget||DAILY_BUDGET_DEFAULT)); },[]);
+
+  const persist=useCallback(d=>{setData(d);saveData(d);},[]);
+  const addTx=useCallback(tx=>{persist({...data,transactions:[...data.transactions,tx]});setShowAdd(false);},[data,persist]);
+  const deleteTx=useCallback(id=>{persist({...data,transactions:data.transactions.filter(t=>t.id!==id)});},[data,persist]);
+  const saveCats=useCallback(cats=>{persist({...data,categories:cats});},[data,persist]);
+  const saveBudget=useCallback(()=>{const b=parseFloat(budgetVal)||DAILY_BUDGET_DEFAULT;persist({...data,dailyBudget:b});setBudgetEdit(false);},[data,budgetVal,persist]);
+
+  const filteredTx=useMemo(()=>{
+    const txs=data.transactions;
+    if(view==="daily") return txs.filter(t=>t.date===getTodayKey());
+    if(view==="weekly") return txs.filter(t=>isSameWeek(t.date));
+    if(view==="monthly") return txs.filter(t=>t.date.startsWith(currentMonth));
+    return txs;
+  },[data.transactions,view,currentMonth]);
+
+  const totalExp=filteredTx.reduce((a,t)=>a+t.amount,0);
+  const dailyBudget=data.dailyBudget||DAILY_BUDGET_DEFAULT;
+  const todayExp=data.transactions.filter(t=>t.date===getTodayKey()).reduce((a,t)=>a+t.amount,0);
+  const mood=getSpendMood((todayExp/dailyBudget)*100);
+
+  const grouped=useMemo(()=>{
+    const g={};
+    [...filteredTx].sort((a,b)=>b.date.localeCompare(a.date)||b.id-a.id).forEach(t=>{if(!g[t.date]) g[t.date]=[];g[t.date].push(t);});
+    return Object.entries(g).sort((a,b)=>b[0].localeCompare(a[0]));
+  },[filteredTx]);
+
+  // Main cat totals
+  const mainCatData=useMemo(()=>
+    data.categories.map(c=>({
+      ...c,
+      value:filteredTx.filter(t=>t.mainCat===c.id||(t.category&&t.category===c.id)).reduce((a,t)=>a+t.amount,0),
+      subs:c.subs.map(s=>({...s,value:filteredTx.filter(t=>t.subCat===s.id).reduce((a,t)=>a+t.amount,0)}))
+    })).filter(c=>c.value>0).sort((a,b)=>b.value-a.value)
+  ,[filteredTx,data.categories]);
+
+  const pmData=useMemo(()=>
+    PAYMENT_METHODS.map(p=>({...p,value:filteredTx.filter(t=>t.payMethod===p.id).reduce((a,t)=>a+t.amount,0)})).filter(p=>p.value>0)
+  ,[filteredTx]);
+
+  const calDays=useMemo(()=>
+    allDaysInMonth(currentMonth).map(d=>({date:d,exp:data.transactions.filter(t=>t.date===d).reduce((a,t)=>a+t.amount,0),count:data.transactions.filter(t=>t.date===d).length}))
+  ,[data.transactions,currentMonth]);
+
+  const topCat=mainCatData[0];
+  const monthDays=new Set(data.transactions.filter(t=>t.date.startsWith(currentMonth)).map(t=>t.date)).size||1;
+  const monthTotal=data.transactions.filter(t=>t.date.startsWith(currentMonth)).reduce((a,t)=>a+t.amount,0);
+  const VIEWS=[{key:"daily",label:"Day"},{key:"weekly",label:"Week"},{key:"monthly",label:"Month"},{key:"total",label:"All"},{key:"calendar",label:"Cal"}];
+
+  return(
+    <div style={{minHeight:"100vh",minHeight:"100dvh",background:"#0a0a0f",color:"#e2e8f0",maxWidth:480,margin:"0 auto",paddingBottom:"calc(env(safe-area-inset-bottom,0px)+90px)",fontFamily:"sans-serif"}}>
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Syne:wght@700;800;900&family=Outfit:wght@400;500;600;700&display=swap');
+        *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent;}
+        input,textarea{outline:none;-webkit-appearance:none;}
+        input:focus{border-color:#ff3c5f!important;}
+        button{cursor:pointer;font-family:inherit;}
+        ::-webkit-scrollbar{width:0;}
+        input[type="date"]::-webkit-calendar-picker-indicator{filter:invert(0.4);}
+        @keyframes fadeUp{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:translateY(0)}}
+        .fadeup{animation:fadeUp 0.3s ease forwards;}
+      `}</style>
+
+      {/* HEADER */}
+      <div style={{background:"linear-gradient(180deg,#1a0a1e 0%,#0a0a0f 100%)",padding:"calc(env(safe-area-inset-top,0px)+16px) 16px 0",position:"sticky",top:0,zIndex:20,borderBottom:"1px solid #ffffff08"}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:14}}>
+          <div>
+            <div style={{fontFamily:"'Syne',sans-serif",fontWeight:900,fontSize:11,color:"#ff3c5f",textTransform:"uppercase",letterSpacing:"0.15em",marginBottom:1}}>₹ RUPEE</div>
+            <div style={{fontSize:13,color:"#9ca3af"}}>{getDayGreeting()}</div>
+          </div>
+          <button onClick={()=>setShowCats(true)} style={{background:"#ffffff0a",border:"1px solid #ffffff10",borderRadius:12,padding:"7px 12px",color:"#9ca3af",fontSize:12,fontWeight:600}}>⚙️ Categories</button>
+        </div>
+
+        {/* Hero card */}
+        <div style={{background:"linear-gradient(135deg,#1e0a28,#0d0d1f)",border:"1px solid #ffffff10",borderRadius:20,padding:"16px",marginBottom:12,position:"relative",overflow:"hidden"}}>
+          <div style={{position:"absolute",top:-40,right:-40,width:160,height:160,borderRadius:"50%",background:"radial-gradient(circle,#ff3c5f15 0%,transparent 70%)",pointerEvents:"none"}}/>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
+            <div style={{flex:1}}>
+              <div style={{fontSize:10,color:"#6b7280",textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:5}}>
+                {view==="daily"?"Today":view==="weekly"?"This Week":view==="monthly"?monthName(currentMonth):"All Time"}
+              </div>
+              <div style={{fontFamily:"'Syne',sans-serif",fontWeight:900,fontSize:34,color:"#fff",letterSpacing:"-0.02em",lineHeight:1}}>{fmtShort(totalExp)}</div>
+              {view==="daily"&&(
+                <div style={{marginTop:8}}>
+                  <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:4}}>
+                    <span style={{fontSize:12,color:mood.color,fontWeight:700}}>{mood.emoji} {mood.label}</span>
+                  </div>
+                  <div style={{display:"flex",alignItems:"center",gap:8}}>
+                    <div style={{flex:1,height:4,background:"#ffffff10",borderRadius:2,overflow:"hidden"}}>
+                      <div style={{width:Math.min(100,(todayExp/dailyBudget)*100)+"%",height:"100%",background:`linear-gradient(90deg,#30d158,${(todayExp/dailyBudget)>0.8?"#ff3c5f":"#30d158"})`,borderRadius:2,transition:"width 0.6s"}}/>
+                    </div>
+                    <span style={{fontSize:10,color:"#6b7280",fontFamily:"monospace",whiteSpace:"nowrap"}}>{fmt(todayExp)}/{fmt(dailyBudget)}</span>
+                  </div>
+                  <button onClick={()=>setBudgetEdit(!budgetEdit)} style={{marginTop:4,fontSize:10,color:"#6b7280",background:"none",border:"none",padding:0,textDecoration:"underline"}}>Edit budget</button>
+                  {budgetEdit&&(
+                    <div style={{display:"flex",gap:6,marginTop:6}}>
+                      <input type="number" value={budgetVal} onChange={e=>setBudgetVal(e.target.value)}
+                        style={{flex:1,background:"#ffffff10",border:"1px solid #ffffff20",borderRadius:8,padding:"6px 10px",color:"#fff",fontSize:13,fontFamily:"monospace"}}/>
+                      <button onClick={saveBudget} style={{padding:"6px 12px",borderRadius:8,border:"none",background:"#30d158",color:"#fff",fontSize:12,fontWeight:700}}>Set</button>
+                    </div>
+                  )}
+                </div>
+              )}
+              {view==="monthly"&&monthTotal>0&&<div style={{marginTop:8,fontSize:12,color:"#6b7280"}}>Avg {fmt(Math.round(monthTotal/monthDays))}/day · {monthDays} days tracked</div>}
+            </div>
+            {view==="daily"&&<BudgetRing spent={todayExp} budget={dailyBudget} size={88}/>}
+          </div>
+          {pmData.length>0&&(
+            <div style={{display:"flex",gap:6,marginTop:12,flexWrap:"wrap"}}>
+              {pmData.map(p=><div key={p.id} style={{padding:"4px 10px",borderRadius:20,background:p.color+"15",border:`1px solid ${p.color}30`,display:"flex",alignItems:"center",gap:5}}>
+                <span style={{fontSize:12}}>{p.icon}</span>
+                <span style={{fontSize:11,color:p.color,fontWeight:700}}>{fmt(p.value)}</span>
+              </div>)}
+            </div>
+          )}
+        </div>
+
+        {view==="daily"&&(
+          <div style={{background:"#13131f",border:"1px solid #ffffff08",borderRadius:14,padding:"10px 14px",marginBottom:12}}>
+            <div style={{fontSize:10,color:"#4b5563",textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:8}}>7-Day Trend</div>
+            <SparkBars transactions={data.transactions}/>
+          </div>
+        )}
+
+        {(view==="monthly"||view==="calendar")&&(
+          <div style={{display:"flex",justifyContent:"center",alignItems:"center",gap:16,marginBottom:10}}>
+            <button onClick={()=>{const d=new Date(currentMonth+"-01");d.setMonth(d.getMonth()-1);setCurrentMonth(getMonthKey(d));}} style={{background:"#1c1c2e",border:"1px solid #ffffff10",color:"#9ca3af",width:30,height:30,borderRadius:9,fontSize:18,display:"flex",alignItems:"center",justifyContent:"center"}}>‹</button>
+            <span style={{fontSize:14,fontWeight:700,color:"#f1f5f9",fontFamily:"monospace"}}>{monthName(currentMonth)}</span>
+            <button onClick={()=>{const d=new Date(currentMonth+"-01");d.setMonth(d.getMonth()+1);setCurrentMonth(getMonthKey(d));}} style={{background:"#1c1c2e",border:"1px solid #ffffff10",color:"#9ca3af",width:30,height:30,borderRadius:9,fontSize:18,display:"flex",alignItems:"center",justifyContent:"center"}}>›</button>
+          </div>
+        )}
+
+        <div style={{display:"flex",gap:0}}>
+          {VIEWS.map(v=>(
+            <button key={v.key} onClick={()=>setView(v.key)} style={{flex:1,padding:"8px 0",background:"none",border:"none",borderBottom:view===v.key?"2px solid #ff3c5f":"2px solid transparent",color:view===v.key?"#ff3c5f":"#6b7280",fontSize:11,fontWeight:view===v.key?800:500,letterSpacing:"0.02em",transition:"all 0.15s"}}>{v.label}</button>
+          ))}
+        </div>
+      </div>
+
+      {/* Sub tabs */}
+      {view!=="calendar"&&(
+        <div style={{display:"flex",background:"#0a0a0f",borderBottom:"1px solid #ffffff08",position:"sticky",top:view==="monthly"?210:view==="daily"?218:164,zIndex:19}}>
+          {[{key:"overview",label:"Overview"},{key:"list",label:"Transactions"},{key:"chart",label:"Analysis"}].map(t=>(
+            <button key={t.key} onClick={()=>setActiveTab(t.key)} style={{flex:1,padding:"10px 0",background:"none",border:"none",borderBottom:activeTab===t.key?"2px solid #a5b4fc":"2px solid transparent",color:activeTab===t.key?"#a5b4fc":"#6b7280",fontSize:11,fontWeight:activeTab===t.key?700:400}}>
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      <div style={{padding:"14px 14px"}}>
+
+        {/* OVERVIEW */}
+        {view!=="calendar"&&activeTab==="overview"&&(
+          <div className="fadeup">
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:14}}>
+              <div style={{background:"linear-gradient(135deg,#1a0a1e,#13131f)",border:"1px solid #ff3c5f20",borderRadius:16,padding:"14px 16px"}}>
+                <div style={{fontSize:10,color:"#6b7280",textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:6}}>Transactions</div>
+                <div style={{fontFamily:"'Syne',sans-serif",fontSize:28,fontWeight:900,color:"#fff"}}>{filteredTx.length}</div>
+                <div style={{fontSize:11,color:"#6b7280",marginTop:2}}>{view==="daily"?"today":view==="weekly"?"this week":"this period"}</div>
+              </div>
+              <div style={{background:"linear-gradient(135deg,#0a1a14,#13131f)",border:"1px solid #30d15820",borderRadius:16,padding:"14px 16px"}}>
+                <div style={{fontSize:10,color:"#6b7280",textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:6}}>Avg / Tx</div>
+                <div style={{fontFamily:"'Syne',sans-serif",fontSize:28,fontWeight:900,color:"#fff"}}>{filteredTx.length?fmtShort(totalExp/filteredTx.length):"—"}</div>
+                <div style={{fontSize:11,color:"#6b7280",marginTop:2}}>per expense</div>
+              </div>
+            </div>
+
+            {topCat&&(
+              <div style={{background:`linear-gradient(135deg,${topCat.color}15,#13131f)`,border:`1px solid ${topCat.color}25`,borderRadius:16,padding:"14px 16px",marginBottom:14}}>
+                <div style={{fontSize:10,color:"#6b7280",textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:10}}>Top Category</div>
+                <div style={{display:"flex",alignItems:"center",gap:12}}>
+                  <div style={{width:48,height:48,borderRadius:16,background:topCat.color+"25",display:"flex",alignItems:"center",justifyContent:"center",fontSize:26,border:`1px solid ${topCat.color}40`}}>{topCat.icon}</div>
+                  <div style={{flex:1}}>
+                    <div style={{fontSize:16,color:"#f1f5f9",fontWeight:700}}>{topCat.name}</div>
+                    <div style={{fontSize:12,color:topCat.color,fontWeight:600,marginTop:2}}>{fmt(topCat.value)} · {totalExp?Math.round((topCat.value/totalExp)*100):0}% of total</div>
+                    {topCat.subs.filter(s=>s.value>0).length>0&&(
+                      <div style={{display:"flex",gap:5,marginTop:6,flexWrap:"wrap"}}>
+                        {topCat.subs.filter(s=>s.value>0).sort((a,b)=>b.value-a.value).slice(0,3).map(s=>(
+                          <span key={s.id} style={{fontSize:10,padding:"2px 7px",borderRadius:20,background:topCat.color+"20",color:topCat.color,border:`1px solid ${topCat.color}30`}}>{s.icon} {s.name}: {fmt(s.value)}</span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {mainCatData.length>0&&(
+              <div style={{background:"#13131f",border:"1px solid #ffffff08",borderRadius:16,padding:"14px 16px",marginBottom:14}}>
+                <div style={{fontSize:10,color:"#6b7280",textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:12}}>All Categories</div>
+                {mainCatData.map(c=>(
+                  <div key={c.id} style={{marginBottom:12}}>
+                    <div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}>
+                      <span style={{fontSize:13,color:"#cbd5e1",display:"flex",alignItems:"center",gap:6}}><span>{c.icon}</span>{c.name}</span>
+                      <span style={{fontSize:13,fontFamily:"monospace",color:c.color,fontWeight:700}}>{fmt(c.value)}</span>
+                    </div>
+                    <div style={{height:5,background:"#1c1c2e",borderRadius:3,overflow:"hidden"}}>
+                      <div style={{width:totalExp?Math.round((c.value/totalExp)*100)+"%":"0%",height:"100%",background:`linear-gradient(90deg,${c.color},${c.color}80)`,borderRadius:3,boxShadow:`0 0 8px ${c.color}40`}}/>
+                    </div>
+                    {c.subs.filter(s=>s.value>0).length>0&&(
+                      <div style={{display:"flex",gap:5,marginTop:5,flexWrap:"wrap"}}>
+                        {c.subs.filter(s=>s.value>0).sort((a,b)=>b.value-a.value).map(s=>(
+                          <span key={s.id} style={{fontSize:10,padding:"2px 7px",borderRadius:20,background:"#1c1c2e",color:"#9ca3af",border:"1px solid #ffffff10"}}>{s.icon} {s.name} {fmt(s.value)}</span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {filteredTx.length>0&&(
+              <div>
+                <div style={{fontSize:10,color:"#6b7280",textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:10}}>Recent</div>
+                {[...filteredTx].sort((a,b)=>b.id-a.id).slice(0,3).map(tx=>(
+                  <TxRow key={tx.id} tx={tx} categories={data.categories} onDelete={deleteTx}/>
+                ))}
+              </div>
+            )}
+            {filteredTx.length===0&&(
+              <div style={{textAlign:"center",padding:"50px 20px"}}>
+                <div style={{fontSize:56,marginBottom:14}}>💸</div>
+                <div style={{fontSize:16,color:"#4b5563",fontWeight:600}}>No expenses yet</div>
+                <div style={{fontSize:13,color:"#374151",marginTop:6}}>Tap + to add one</div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TRANSACTIONS */}
+        {view!=="calendar"&&activeTab==="list"&&(
+          grouped.length===0
+            ?<div style={{textAlign:"center",padding:"70px 20px"}}><div style={{fontSize:56,marginBottom:14}}>📭</div><div style={{fontSize:15,color:"#4b5563"}}>Nothing here yet</div></div>
+            :<div className="fadeup">
+              {grouped.map(([date,txs])=>{
+                const dayTotal=txs.reduce((a,t)=>a+t.amount,0);
+                const isToday=date===getTodayKey();
+                return(
+                  <div key={date} style={{marginBottom:18}}>
+                    <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8,padding:"7px 12px",background:"#13131f",borderRadius:10,border:`1px solid ${isToday?"#ff3c5f20":"#ffffff08"}`}}>
+                      <div style={{display:"flex",alignItems:"center",gap:8}}>
+                        {isToday&&<span style={{width:6,height:6,borderRadius:"50%",background:"#ff3c5f",boxShadow:"0 0 6px #ff3c5f",display:"inline-block"}}/>}
+                        <span style={{fontSize:13,color:isToday?"#ff3c5f":"#9ca3af",fontWeight:700}}>{isToday?"Today":date}</span>
+                        <span style={{fontSize:11,color:"#374151"}}>{shortDay(date)}</span>
+                        <span style={{fontSize:11,color:"#374151"}}>{txs.length} items</span>
+                      </div>
+                      <span style={{fontSize:14,fontFamily:"monospace",color:"#ff3c5f",fontWeight:800}}>-{fmt(dayTotal)}</span>
+                    </div>
+                    {txs.map(tx=><TxRow key={tx.id} tx={tx} categories={data.categories} onDelete={deleteTx}/>)}
+                  </div>
+                );
+              })}
+            </div>
+        )}
+
+        {/* ANALYSIS */}
+        {view!=="calendar"&&activeTab==="chart"&&(
+          mainCatData.length===0
+            ?<div style={{textAlign:"center",padding:"70px 20px"}}><div style={{fontSize:56,marginBottom:14}}>📊</div><div style={{fontSize:15,color:"#4b5563"}}>No data yet</div></div>
+            :<div className="fadeup">
+              <div style={{display:"flex",justifyContent:"center",padding:"10px 0 16px"}}>
+                <RingChart data={mainCatData} size={190}
+                  center={<><div style={{fontSize:11,color:"#6b7280"}}>Total</div><div style={{fontSize:16,fontFamily:"monospace",fontWeight:800,color:"#ff3c5f"}}>{fmt(totalExp)}</div><div style={{fontSize:11,color:"#6b7280",marginTop:2}}>{filteredTx.length} items</div></>}
+                />
+              </div>
+
+              {pmData.length>0&&(
+                <div style={{background:"#13131f",border:"1px solid #ffffff08",borderRadius:16,padding:16,marginBottom:12}}>
+                  <div style={{fontSize:10,color:"#6b7280",textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:12}}>By Payment</div>
+                  {pmData.map(p=>(
+                    <div key={p.id} style={{display:"flex",alignItems:"center",gap:12,marginBottom:10}}>
+                      <div style={{width:36,height:36,borderRadius:10,background:p.grad,display:"flex",alignItems:"center",justifyContent:"center",fontSize:18,flexShrink:0}}>{p.icon}</div>
+                      <div style={{flex:1}}>
+                        <div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}>
+                          <span style={{fontSize:13,color:"#cbd5e1",fontWeight:600}}>{p.label}</span>
+                          <span style={{fontSize:13,fontFamily:"monospace",color:p.color,fontWeight:700}}>{fmt(p.value)} <span style={{fontSize:11,color:"#4b5563"}}>{Math.round((p.value/totalExp)*100)}%</span></span>
+                        </div>
+                        <div style={{height:5,background:"#1c1c2e",borderRadius:3}}>
+                          <div style={{width:Math.round((p.value/totalExp)*100)+"%",height:"100%",background:p.grad,borderRadius:3,boxShadow:`0 0 8px ${p.color}50`}}/>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div style={{background:"#13131f",border:"1px solid #ffffff08",borderRadius:16,padding:16}}>
+                <div style={{fontSize:10,color:"#6b7280",textTransform:"uppercase",letterSpacing:"0.1em",marginBottom:12}}>By Category + Sub</div>
+                {mainCatData.map((c,i)=>(
+                  <div key={c.id} style={{marginBottom:i<mainCatData.length-1?16:0}}>
+                    <div style={{display:"flex",alignItems:"center",gap:12,marginBottom:6}}>
+                      <div style={{width:36,height:36,borderRadius:10,background:c.color+"20",display:"flex",alignItems:"center",justifyContent:"center",fontSize:18,flexShrink:0,border:`1px solid ${c.color}30`}}>{c.icon}</div>
+                      <div style={{flex:1}}>
+                        <div style={{display:"flex",justifyContent:"space-between",marginBottom:4}}>
+                          <span style={{fontSize:13,color:"#f1f5f9",fontWeight:700}}>{c.name}</span>
+                          <span style={{fontSize:13,fontFamily:"monospace",color:c.color,fontWeight:800}}>{fmt(c.value)} <span style={{fontSize:11,color:"#4b5563"}}>{Math.round((c.value/totalExp)*100)}%</span></span>
+                        </div>
+                        <div style={{height:5,background:"#1c1c2e",borderRadius:3}}>
+                          <div style={{width:Math.round((c.value/totalExp)*100)+"%",height:"100%",background:`linear-gradient(90deg,${c.color},${c.color}70)`,borderRadius:3,boxShadow:`0 0 8px ${c.color}40`}}/>
+                        </div>
+                      </div>
+                    </div>
+                    {c.subs.filter(s=>s.value>0).length>0&&(
+                      <div style={{paddingLeft:48,display:"flex",flexDirection:"column",gap:5}}>
+                        {c.subs.filter(s=>s.value>0).sort((a,b)=>b.value-a.value).map(s=>(
+                          <div key={s.id} style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+                            <span style={{fontSize:12,color:"#6b7280"}}>{s.icon} {s.name}</span>
+                            <span style={{fontSize:12,fontFamily:"monospace",color:"#9ca3af"}}>{fmt(s.value)} <span style={{fontSize:10,color:"#374151"}}>{Math.round((s.value/c.value)*100)}%</span></span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+        )}
+
+        {/* CALENDAR */}
+        {view==="calendar"&&(
+          <div className="fadeup">
+            <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:2,marginBottom:6}}>
+              {["Su","Mo","Tu","We","Th","Fr","Sa"].map((d,i)=><div key={i} style={{textAlign:"center",fontSize:10,color:"#4b5563",padding:"4px 0",fontWeight:600}}>{d}</div>)}
+            </div>
+            {(()=>{
+              const first=parseDate(currentMonth+"-01").getDay();
+              const cells=[...Array(first).fill(null),...calDays];
+              const rows=[];
+              for(let i=0;i<cells.length;i+=7) rows.push(cells.slice(i,i+7));
+              const maxExp=Math.max(...calDays.map(d=>d.exp),1);
+              return rows.map((row,ri)=>(
+                <div key={ri} style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:3,marginBottom:3}}>
+                  {row.map((cell,ci)=>{
+                    if(!cell) return <div key={ci}/>;
+                    const day=parseInt(cell.date.split("-")[2]);
+                    const isToday=cell.date===getTodayKey();
+                    const intensity=cell.exp>0?Math.max(0.12,cell.exp/maxExp):0;
+                    return(
+                      <div key={ci} style={{background:isToday?"rgba(255,60,95,0.2)":cell.exp>0?`rgba(255,60,95,${intensity*0.35})`:"#13131f",border:`1px solid ${isToday?"#ff3c5f50":cell.exp>0?"#ff3c5f20":"#ffffff06"}`,borderRadius:8,padding:"5px 2px",minHeight:48,textAlign:"center"}}>
+                        <div style={{fontSize:11,color:isToday?"#ff3c5f":"#6b7280",fontWeight:isToday?800:400,marginBottom:2}}>{day}</div>
+                        {cell.exp>0&&<div style={{fontSize:9,color:"#ff3c5f80",fontFamily:"monospace",lineHeight:1.3}}>{fmtShort(cell.exp)}</div>}
+                        {cell.count>0&&<div style={{fontSize:8,color:"#374151",marginTop:1}}>{cell.count}×</div>}
+                      </div>
+                    );
+                  })}
+                </div>
+              ));
+            })()}
+          </div>
+        )}
+      </div>
+
+      {/* FAB */}
+      <button onClick={()=>setShowAdd(true)} style={{position:"fixed",bottom:"calc(env(safe-area-inset-bottom,0px)+24px)",right:22,width:62,height:62,borderRadius:"50%",background:"linear-gradient(135deg,#ff3c5f,#ff6b35)",border:"none",color:"#fff",fontSize:30,boxShadow:"0 8px 30px rgba(255,60,95,0.55)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:50}}>+</button>
+
+      {showAdd&&<AddSheet onAdd={addTx} onClose={()=>setShowAdd(false)} categories={data.categories}/>}
+      {showCats&&<CatManager categories={data.categories} onClose={()=>setShowCats(false)} onSave={saveCats}/>}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+<script>
+if('serviceWorker' in navigator){
+  const sw=`const C='rupee-v2';self.addEventListener('install',e=>e.waitUntil(caches.open(C).then(c=>c.add(self.location.href))));self.addEventListener('fetch',e=>e.respondWith(caches.match(e.request).then(r=>r||fetch(e.request))));`;
+  navigator.serviceWorker.register(URL.createObjectURL(new Blob([sw],{type:'application/javascript'}))).catch(()=>{});
+}
+</script>
+</body>
+</html>
